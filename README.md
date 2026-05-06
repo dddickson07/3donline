@@ -1,36 +1,96 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# 3DOnline
 
-## Getting Started
+A multi-user web app for designing real spaces in 3D. Scan a room with the iPhone/iPad companion app, then drop virtual furniture into the scan from a desktop browser.
 
-First, run the development server:
-
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+```
+ ┌────────────────────┐         ┌──────────────────────┐
+ │  iOS scanner app   │ upload  │  Next.js web app     │
+ │  (RoomPlan + LiDAR)│ ──────▶ │  - auth (Google/Apple)│
+ │  Sign in with Apple│         │  - scan gallery       │
+ └────────────────────┘         │  - 3D editor          │
+                                │  - design versions    │
+                                │  - shareable links    │
+                                └──────────────────────┘
+                                          │
+                                          ▼
+                              ┌──────────────────────┐
+                              │ Vercel Postgres      │
+                              │ Vercel Blob (USDZ)   │
+                              └──────────────────────┘
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Status
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+Phase 1 of the build (auth + database + per-user storage). Earlier the repo only had viewer demos; see `node_modules/next/dist/docs/` (Next.js 16) before changing framework code — the conventions differ from older Next.js.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+What works today:
+- Gaussian Splat viewer (`components/SplatViewer.tsx`) and USDZ/GLB viewer (`components/USDZViewer.tsx`) with WASD + mouse-look navigation.
+- Demo splats (`/api/demo/[scene]`) that proxy public HuggingFace splats.
+- Anonymous scan upload to Vercel Blob (being replaced with per-user storage in Phase 1).
 
-## Learn More
+Roadmap:
+1. **Phase 1 (in progress) — auth, database, per-user storage.**
+2. Phase 2 — iOS RoomPlan companion app.
+3. Phase 3 — drag-from-library editor (`/design/[id]`) with `TransformControls` gizmo.
+4. Phase 4 — design versioning + shareable read-only links.
+5. Phase 5 — floor snapping + wall-collision-aware placement using RoomPlan's tagged geometry.
+6. Phase 6 — curated CC0 GLB library + scan thumbnails.
 
-To learn more about Next.js, take a look at the following resources:
+## Getting started locally
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Prerequisites you must set up yourself (see `SETUP.md`):
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+- A Vercel Postgres database (provides `POSTGRES_URL`).
+- A Vercel Blob store (provides `BLOB_READ_WRITE_TOKEN`).
+- A Google OAuth 2.0 client (free).
+- *Optional for now:* Apple Sign In credentials (requires Apple Developer account, $99/yr).
 
-## Deploy on Vercel
+Then:
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```bash
+cp .env.example .env.local       # fill in the values
+npm install
+npm run db:migrate               # apply Drizzle migrations
+npm run dev                      # http://localhost:3000
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+## Tech stack
+
+- Next.js 16 (App Router) + React 19 + TypeScript
+- Three.js + `@mkkellogg/gaussian-splats-3d`
+- Auth.js v5 (NextAuth) — Google + Apple providers
+- Drizzle ORM + Vercel Postgres
+- Vercel Blob (file storage)
+- Tailwind CSS 4
+
+## Repo layout
+
+```
+app/
+  api/
+    auth/[...nextauth]/route.ts   # NextAuth handler
+    upload/route.ts                # Per-user blob upload (Phase 1)
+    scenes/route.ts                # List/delete scans (per-user, Phase 1)
+    demo/[scene]/route.ts          # Public demo splat proxy
+  layout.tsx
+  page.tsx                         # Landing + gallery
+auth.ts                            # NextAuth config (Phase 1)
+db/
+  schema.ts                        # Drizzle tables
+  index.ts                         # DB client
+  migrations/                      # Generated SQL
+components/
+  SplatViewer.tsx
+  USDZViewer.tsx
+  SceneGallery.tsx
+public/
+  library/                         # CC0 GLB models (Phase 6)
+ios/                               # Swift companion app (Phase 2)
+proxy.ts                           # Auth proxy (Next.js 16 replaces middleware)
+SETUP.md                           # External-account setup checklist
+```
+
+## Notes for contributors
+
+- **Read `node_modules/next/dist/docs/` before writing Next-specific code.** Next.js 16 renamed `middleware.ts` → `proxy.ts`, made `cookies()` and `headers()` async, and stabilized several APIs.
+- Path alias `@/*` resolves to the repo root — use `import { auth } from '@/auth'` etc.

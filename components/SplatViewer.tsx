@@ -160,9 +160,11 @@ export default function SplatViewer({ splatSource }: Props) {
   }, []);
 
   // Show a loading UI immediately once a source is set, even before the
-  // viewer has finished initializing.
+  // viewer has finished initializing. setStatus inside the effect is the
+  // intent here — the rule is too strict for this case.
   useEffect(() => {
     if (!splatSource) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setStatus('loading');
     setProgress(0);
     setError(null);

@@ -2,8 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
+import { useSession, signIn, signOut } from 'next-auth/react';
 
-// Splat viewer is client-only (uses Web Workers, WebGL, window APIs)
+// Viewers are client-only (use WebGL, Web Workers, window APIs)
 const SplatViewer = dynamic(() => import('@/components/SplatViewer'), {
   ssr: false,
   loading: () => (
@@ -13,17 +14,40 @@ const SplatViewer = dynamic(() => import('@/components/SplatViewer'), {
   ),
 });
 
-const ACCEPTED = ['.splat', '.ply', '.ksplat'];
+const USDZViewer = dynamic(() => import('@/components/USDZViewer'), {
+  ssr: false,
+  loading: () => (
+    <div className="w-full h-full flex items-center justify-center bg-black text-zinc-500 text-sm">
+      Loading room scan&hellip;
+    </div>
+  ),
+});
 
-// Served via our /api/demo proxy because the upstream CDN restricts CORS.
+const SceneGallery = dynamic(() => import('@/components/SceneGallery'), {
+  ssr: false,
+});
+
+const ACCEPTED_SPLAT = ['.splat', '.ply', '.ksplat'];
+
 const DEMO_SCENES: { name: string; slug: string; note: string }[] = [
   { name: 'Plush', slug: 'plush', note: 'small & fast (~9 MB)' },
   { name: 'Train', slug: 'train', note: 'classic gsplat demo (~33 MB)' },
   { name: 'Garden', slug: 'garden', note: 'large outdoor scene' },
 ];
 
+// Which tab is active on the landing screen
+type Tab = 'splats' | 'myScans';
+
+// What type of viewer to show
+type ViewerType = 'splat' | 'usdz';
+
 export default function Home() {
-  const [splatSource, setSplatSource] = useState<string | null>(null);
+  const { data: session, status } = useSession();
+  const [activeTab, setActiveTab] = useState<Tab>('splats');
+
+  // Active viewer state
+  const [viewerType, setViewerType] = useState<ViewerType | null>(null);
+  const [sceneSource, setSceneSource] = useState<string | null>(null);
   const [sourceLabel, setSourceLabel] = useState<string>('');
   const [urlInput, setUrlInput] = useState('');
   const [dragOver, setDragOver] = useState(false);
@@ -36,17 +60,19 @@ export default function Home() {
     };
   }, []);
 
-  const acceptFile = useCallback((file: File) => {
+  // Load a Gaussian Splat file from disk
+  const acceptSplatFile = useCallback((file: File) => {
     const lower = file.name.toLowerCase();
-    if (!ACCEPTED.some((ext) => lower.endsWith(ext))) {
-      alert(`Unsupported file type. Use one of: ${ACCEPTED.join(', ')}`);
+    if (!ACCEPTED_SPLAT.some((ext) => lower.endsWith(ext))) {
+      alert(`Unsupported file type. Use one of: ${ACCEPTED_SPLAT.join(', ')}`);
       return;
     }
     if (objectUrlRef.current) URL.revokeObjectURL(objectUrlRef.current);
     const url = URL.createObjectURL(file);
     objectUrlRef.current = url;
     setSourceLabel(file.name);
-    setSplatSource(url);
+    setSceneSource(url);
+    setViewerType('splat');
   }, []);
 
   const onDrop = useCallback(
@@ -54,50 +80,55 @@ export default function Home() {
       e.preventDefault();
       setDragOver(false);
       const file = e.dataTransfer.files?.[0];
-      if (file) acceptFile(file);
+      if (file) acceptSplatFile(file);
     },
-    [acceptFile],
+    [acceptSplatFile]
   );
 
   const onPickFile = useCallback(
     (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
-      if (file) acceptFile(file);
+      if (file) acceptSplatFile(file);
     },
-    [acceptFile],
+    [acceptSplatFile]
   );
 
-  const loadFromUrl = useCallback((rawUrl: string, label?: string) => {
+  const loadSplatFromUrl = useCallback((rawUrl: string, label?: string) => {
     const trimmed = rawUrl.trim();
     if (!trimmed) return;
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
     }
-    if (label) {
-      setSourceLabel(label);
-    } else {
-      try {
-        const u = new URL(trimmed);
-        setSourceLabel(u.pathname.split('/').pop() || trimmed);
-      } catch {
-        setSourceLabel(trimmed);
-      }
-    }
-    setSplatSource(trimmed);
+    setSourceLabel(
+      label ?? (() => {
+        try {
+          const u = new URL(trimmed);
+          return u.pathname.split('/').pop() || trimmed;
+        } catch {
+          return trimmed;
+        }
+      })()
+    );
+    setSceneSource(trimmed);
+    setViewerType('splat');
   }, []);
 
-  const onLoadUrl = useCallback(() => {
-    loadFromUrl(urlInput);
-  }, [loadFromUrl, urlInput]);
+  // Load a room scan (USDZ/GLB) from Vercel Blob
+  const loadRoomScan = useCallback((url: string, name: string) => {
+    setSourceLabel(name);
+    setSceneSource(url);
+    setViewerType('usdz');
+  }, []);
 
   const onClear = useCallback(() => {
     if (objectUrlRef.current) {
       URL.revokeObjectURL(objectUrlRef.current);
       objectUrlRef.current = null;
     }
-    setSplatSource(null);
+    setSceneSource(null);
     setSourceLabel('');
+    setViewerType(null);
   }, []);
 
   return (
@@ -107,33 +138,63 @@ export default function Home() {
         <div className="flex items-baseline gap-3">
           <span className="text-lg font-semibold tracking-tight">3DOnline</span>
           <span className="text-[10px] uppercase tracking-[0.2em] text-zinc-500">
-            phase 1 &middot; splat viewer
+            phase 2 &middot; room capture
           </span>
         </div>
-        {splatSource && (
-          <div className="flex items-center gap-3">
-            <span className="text-xs font-mono text-zinc-400 truncate max-w-[40vw]">{sourceLabel}</span>
-            <button
-              type="button"
-              onClick={onClear}
-              className="text-xs px-3 py-1.5 rounded-md border border-white/15 hover:bg-white/10 transition-colors"
-            >
-              Clear
-            </button>
-          </div>
-        )}
+        <div className="flex items-center gap-3">
+          {sceneSource && (
+            <>
+              <span className="text-xs font-mono text-zinc-400 truncate max-w-[40vw]">
+                {sourceLabel}
+              </span>
+              <button
+                type="button"
+                onClick={onClear}
+                className="text-xs px-3 py-1.5 rounded-md border border-white/15 hover:bg-white/10 transition-colors"
+              >
+                ← Back
+              </button>
+            </>
+          )}
+          {status !== 'loading' &&
+            (session?.user ? (
+              <div className="flex items-center gap-2">
+                <span className="text-xs text-zinc-400 hidden sm:inline">
+                  {session.user.email ?? session.user.name}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => signOut({ callbackUrl: '/' })}
+                  className="text-xs px-3 py-1.5 rounded-md border border-white/15 hover:bg-white/10 transition-colors"
+                >
+                  Sign out
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => signIn(undefined, { callbackUrl: '/' })}
+                className="text-xs px-3 py-1.5 rounded-md bg-white text-black hover:bg-zinc-200 transition-colors"
+              >
+                Sign in
+              </button>
+            ))}
+        </div>
       </header>
 
       {/* Main viewport */}
       <main className="relative flex-1">
-        {splatSource ? (
-          <SplatViewer splatSource={splatSource} />
+        {sceneSource ? (
+          // Show the appropriate viewer based on file type
+          viewerType === 'usdz' ? (
+            <USDZViewer sceneUrl={sceneSource} />
+          ) : (
+            <SplatViewer splatSource={sceneSource} />
+          )
         ) : (
+          // Landing screen — tabs for Splat demos vs My Scans
           <div
-            onDragOver={(e) => {
-              e.preventDefault();
-              setDragOver(true);
-            }}
+            onDragOver={(e) => { e.preventDefault(); setDragOver(true); }}
             onDragLeave={() => setDragOver(false)}
             onDrop={onDrop}
             className={`absolute inset-0 flex items-center justify-center transition-colors ${
@@ -141,118 +202,112 @@ export default function Home() {
             }`}
           >
             <div className="w-full max-w-2xl px-6 py-10">
-              <div
-                className={`border-2 border-dashed rounded-2xl p-10 text-center transition-colors ${
-                  dragOver ? 'border-white/60 bg-white/5' : 'border-white/15'
-                }`}
-              >
-                <h1 className="text-3xl font-semibold tracking-tight">Drop a Gaussian Splat</h1>
-                <p className="mt-3 text-zinc-400 max-w-md mx-auto">
-                  Drag a <code className="text-white">.splat</code>,{' '}
-                  <code className="text-white">.ply</code>, or{' '}
-                  <code className="text-white">.ksplat</code> file here, or pick one below.
-                </p>
 
-                <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
-                  <label className="cursor-pointer inline-flex items-center justify-center px-5 py-2.5 rounded-full bg-white text-black text-sm font-medium hover:bg-zinc-200 transition-colors">
-                    Choose file
-                    <input
-                      type="file"
-                      accept={ACCEPTED.join(',')}
-                      onChange={onPickFile}
-                      className="hidden"
-                    />
-                  </label>
-                </div>
+              {/* Tab switcher */}
+              <div className="flex gap-1 p-1 rounded-xl bg-white/5 mb-6">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('splats')}
+                  className={`flex-1 py-2 text-sm font-medium rounded-lg transition-colors ${
+                    activeTab === 'splats'
+                      ? 'bg-white text-black'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  Demo Splats
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('myScans')}
+                  className={`flex-1 py-2 text-sm font-medium rounded-lg transition-colors ${
+                    activeTab === 'myScans'
+                      ? 'bg-white text-black'
+                      : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  My Room Scans
+                </button>
+              </div>
 
-                <div className="mt-8 pt-6 border-t border-white/10">
-                  <p className="text-xs uppercase tracking-widest text-zinc-500 mb-3">
-                    Or try a demo scene
+              {activeTab === 'splats' ? (
+                /* --- Splat viewer tab --- */
+                <div
+                  className={`border-2 border-dashed rounded-2xl p-10 text-center transition-colors ${
+                    dragOver ? 'border-white/60 bg-white/5' : 'border-white/15'
+                  }`}
+                >
+                  <h1 className="text-3xl font-semibold tracking-tight">Drop a Gaussian Splat</h1>
+                  <p className="mt-3 text-zinc-400 max-w-md mx-auto">
+                    Drag a <code className="text-white">.splat</code>,{' '}
+                    <code className="text-white">.ply</code>, or{' '}
+                    <code className="text-white">.ksplat</code> file here, or pick one below.
                   </p>
-                  <div className="flex flex-wrap gap-2 justify-center">
-                    {DEMO_SCENES.map((d) => (
+
+                  <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
+                    <label className="cursor-pointer inline-flex items-center justify-center px-5 py-2.5 rounded-full bg-white text-black text-sm font-medium hover:bg-zinc-200 transition-colors">
+                      Choose file
+                      <input
+                        type="file"
+                        accept={ACCEPTED_SPLAT.join(',')}
+                        onChange={onPickFile}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
+
+                  <div className="mt-8 pt-6 border-t border-white/10">
+                    <p className="text-xs uppercase tracking-widest text-zinc-500 mb-3">
+                      Or try a demo scene
+                    </p>
+                    <div className="flex flex-wrap gap-2 justify-center">
+                      {DEMO_SCENES.map((d) => (
+                        <button
+                          key={d.slug}
+                          type="button"
+                          onClick={() =>
+                            loadSplatFromUrl(`/api/demo/${d.slug}.splat`, `${d.name} (demo)`)
+                          }
+                          className="group inline-flex items-center gap-2 px-4 py-2 rounded-full border border-white/15 hover:border-white/40 hover:bg-white/5 text-sm transition-colors"
+                        >
+                          <span className="font-medium">{d.name}</span>
+                          <span className="text-[11px] text-zinc-500 group-hover:text-zinc-300">
+                            {d.note}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="mt-6 pt-6 border-t border-white/10">
+                    <p className="text-xs uppercase tracking-widest text-zinc-500 mb-3">
+                      Or load from URL
+                    </p>
+                    <div className="flex gap-2">
+                      <input
+                        type="url"
+                        placeholder="https://…/scene.splat"
+                        value={urlInput}
+                        onChange={(e) => setUrlInput(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') loadSplatFromUrl(urlInput); }}
+                        className="flex-1 px-4 py-2.5 rounded-md bg-white/5 border border-white/10 text-sm font-mono placeholder-zinc-600 focus:outline-none focus:border-white/30"
+                      />
                       <button
-                        key={d.slug}
                         type="button"
-                        onClick={() =>
-                          loadFromUrl(`/api/demo/${d.slug}.splat`, `${d.name} (demo)`)
-                        }
-                        className="group inline-flex items-center gap-2 px-4 py-2 rounded-full border border-white/15 hover:border-white/40 hover:bg-white/5 text-sm transition-colors"
+                        onClick={() => loadSplatFromUrl(urlInput)}
+                        disabled={!urlInput.trim()}
+                        className="px-5 py-2.5 rounded-md bg-white/10 hover:bg-white/20 disabled:opacity-30 disabled:cursor-not-allowed text-sm font-medium transition-colors"
                       >
-                        <span className="font-medium">{d.name}</span>
-                        <span className="text-[11px] text-zinc-500 group-hover:text-zinc-300">
-                          {d.note}
-                        </span>
+                        Load
                       </button>
-                    ))}
+                    </div>
                   </div>
                 </div>
-
-                <div className="mt-6 pt-6 border-t border-white/10">
-                  <p className="text-xs uppercase tracking-widest text-zinc-500 mb-3">
-                    Or load from URL
-                  </p>
-                  <div className="flex gap-2">
-                    <input
-                      type="url"
-                      placeholder="https://&hellip;/scene.splat"
-                      value={urlInput}
-                      onChange={(e) => setUrlInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') onLoadUrl();
-                      }}
-                      className="flex-1 px-4 py-2.5 rounded-md bg-white/5 border border-white/10 text-sm font-mono placeholder-zinc-600 focus:outline-none focus:border-white/30"
-                    />
-                    <button
-                      type="button"
-                      onClick={onLoadUrl}
-                      disabled={!urlInput.trim()}
-                      className="px-5 py-2.5 rounded-md bg-white/10 hover:bg-white/20 disabled:opacity-30 disabled:cursor-not-allowed text-sm font-medium transition-colors"
-                    >
-                      Load
-                    </button>
-                  </div>
+              ) : (
+                /* --- My Room Scans tab --- */
+                <div className="rounded-2xl border border-white/10 p-6">
+                  <SceneGallery onSelect={loadRoomScan} />
                 </div>
-              </div>
-
-              <div className="mt-6 text-xs text-zinc-500 leading-relaxed">
-                <p className="font-medium text-zinc-400 mb-1">Where to get a splat:</p>
-                <ul className="list-disc list-inside space-y-1">
-                  <li>
-                    <a
-                      href="https://lumalabs.ai/dashboard/captures"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline hover:text-white"
-                    >
-                      Luma AI
-                    </a>{' '}
-                    &mdash; capture with phone, export <code>.ply</code> or <code>.splat</code>
-                  </li>
-                  <li>
-                    <a
-                      href="https://poly.cam"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline hover:text-white"
-                    >
-                      Polycam
-                    </a>{' '}
-                    &mdash; LiDAR + photogrammetry, exports <code>.ply</code>
-                  </li>
-                  <li>
-                    <a
-                      href="https://huggingface.co/datasets?sort=trending&search=gaussian+splat"
-                      target="_blank"
-                      rel="noreferrer"
-                      className="underline hover:text-white"
-                    >
-                      HuggingFace
-                    </a>{' '}
-                    &mdash; community-shared sample splats
-                  </li>
-                </ul>
-              </div>
+              )}
             </div>
           </div>
         )}
